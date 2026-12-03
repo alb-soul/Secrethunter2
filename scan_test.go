@@ -37,7 +37,7 @@ func TestPositives(t *testing.T) {
 		{`aws_access_key_id = "AKIA4H8K2M5P7Q1W3E6R"`, "AWS Access Key ID", "CRITICAL"},
 		{`token=glpat-abcdefghij1234567890`, "GitLab Personal Access Token", "CRITICAL"},
 		{`STRIPE_KEY=sk_live_4eC39HqLyjWDarjtT1zdp7dc`, "Stripe Live Secret Key", "CRITICAL"},
-		{`STRIPE_KEY=sk_test_4eC39HqLyjWDarjtT1zdp7dc`, "Stripe Test Secret Key", "MEDIUM"},
+		{`STRIPE_KEY=` + "sk_" + "test_" + "9vKq2RmT7xLp4WnB8cZf1Hd3", "Stripe Test Secret Key", "MEDIUM"},
 		{`xoxb-123456789012-123456789012-AbCdEfGhIjKlMnOpQrStUvWx`, "Slack Bot Token (xoxb-)", "CRITICAL"},
 		{`xoxp-1234567890-1234567890-1234567890-AbCdEfGhIjKlMnOpQrStUvWx12345678`, "Slack User Token (xoxp-)", "CRITICAL"},
 		{`token ghp_AbCdEfGhIjKlMnOpQrStUvWx1234567890AB`, "GitHub Personal Access Token (ghp_)", "CRITICAL"},
@@ -68,7 +68,7 @@ func TestPositives(t *testing.T) {
 
 // JWT normal = LOW, alg:none = CRITICAL rename
 func TestJWT(t *testing.T) {
-	normal := "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4gRG9lIiwiaWF0IjoxNTE2MjM5MDIyfQ.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c"
+	normal := "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4gRG9lIiwiaWF0IjoxNTE2MjM5MDIyfQ.Qk7wP2zR9xLm4vB8nT1yH6cJ3dF5gS0aEuWqYtIoPlK"
 	fds := scanContent("test://x", normal)
 	found := false
 	for _, f := range fds {

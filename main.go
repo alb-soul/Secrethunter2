@@ -47,7 +47,7 @@ import (
 )
 
 const (
-	version   = "2.5.0"
+	version   = "2.6.0"
 	defaultUA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
 	maxBodyMB = 10
 	banner    = `
@@ -606,6 +606,10 @@ var noPublicGlobal bool
 // noDecodeGlobal mematikan layer decode/obfuscation (--no-decode).
 var noDecodeGlobal bool
 var publicByDesign = map[string]bool{
+	// audit-2026-12: publishable key mode test (hanya bisa membuat token test).
+	// Weglot & MapKit sengaja TIDAK di sini: publik tapi bisa disalahgunakan
+	// (quota/usage abuse bila whitelist domain tidak dipasang) → tetap LOW.
+	"Stripe Test Publishable Key":                       true,
 	"Stripe Live Publishable Key":                       true,
 	"Midtrans Client Key (public)":                      true,
 	"Langfuse Public Key (public)":                      true,
@@ -1065,10 +1069,33 @@ func scanContentSeq(rawURL, content string) []Finding {
 // jalur serial, paralel, dan windowed) supaya perilakunya identik.
 func finalizeCandidate(rawURL, content string, li *lineIndex, pi, startPos, endPos int) (Finding, bool) {
 	p := &patterns[pi]
+	// audit-2026-12: `password=PPPPPP&amp;client_id=…` (query ter-escape HTML) —
+	// nilai sebenarnya berhenti sebelum entitas.
+	if cut := htmlEntityCut(content[startPos:endPos]); cut > 0 {
+		endPos = startPos + cut
+	}
 	match := content[startPos:endPos]
 	// v3.1: dedupe by teks-match dipindah ke dedupeOverlapping() (satu tempat)
 	// agar pola kontekstual tidak kalah oleh pola generik yang match lebih dulu.
 	if len(match) < 6 || isPlaceholder(match) || credPlaceholderWords[strings.ToLower(match)] {
+		return Finding{}, false
+	}
+	// audit-2026-12: embed secret WordPress (acak per render, bukan kredensial).
+	if isWPEmbedSecret(content, startPos, endPos) {
+		return Finding{}, false
+	}
+	// audit-2026-12: token yang menempel pada huruf Unicode = potongan kata.
+	if (standaloneTokenPatterns[p.Name] || identifierPronePatterns[p.Name]) && gluedToUnicodeWord(content, startPos) {
+		return Finding{}, false
+	}
+	// audit-2026-12: nilai TANPA kutip yang jelas ekspresi kode (pemanggilan
+	// fungsi / referensi variabel). Nilai berkutip tidak pernah disaring di sini:
+	// secret custom tanpa pola layanan harus tetap dilaporkan.
+	if p.MatchGroup > 0 && unquotedJSExpression(content, startPos, endPos) {
+		return Finding{}, false
+	}
+	if (humanCredPatterns[p.Name] || genericPatterns[p.Name]) && !unquotedValueQuoted(content, startPos) &&
+		reJSMemberChain.MatchString(match) {
 		return Finding{}, false
 	}
 	// audit-2026-11b: pola konteks `…([A-Za-z0-9]{40})['"]?` (penutup opsional)
@@ -1113,6 +1140,15 @@ func finalizeCandidate(rawURL, content string, li *lineIndex, pi, startPos, endP
 		if severity == SevInfo && noPublicGlobal {
 			return Finding{}, false
 		}
+	}
+	// audit-2026-12: nilai contoh dokumentasi resmi (exact match) TIDAK dibuang —
+	// dilabel INFO, sehingga situs yang memakai key contoh docs tetap terlihat.
+	if isKnownExample(match) {
+		if noPublicGlobal {
+			return Finding{}, false
+		}
+		patternName += knownExampleSuffix
+		severity = SevInfo
 	}
 	return Finding{
 		URL:      rawURL,
@@ -1203,6 +1239,11 @@ func looksLikeIdentifier(m string) bool {
 			break
 		}
 	}
+	// audit-2026-12: ≥3 segmen kata huruf saja (slug/kalimat snake-case,
+	// `min_forbindelse_i_Tyrkiet_langsommere`) = teks, walau huruf campuran.
+	if wordSegments(m, 3) {
+		return true
+	}
 	var digit, up, low bool
 	for i := 0; i < len(m); i++ {
 		c := m[i]
@@ -1265,8 +1306,36 @@ func classifyJWT(token string) (string, string) {
 		return "Supabase Service Role Key (JWT role=service_role)", SevCritical
 	case role == "anon" && strings.Contains(strings.ToLower(iss), "supabase"):
 		return "Supabase Anon Key (JWT, public)", SevInfo
+	case isAppleMapKitJWT(token, claims):
+		// LOW, bukan INFO: klaim origin hanya divalidasi lewat header Origin yang
+		// bisa dipalsukan di luar browser → lead quota/usage abuse (MapKit punya
+		// kuota harian per team).
+		return "Apple MapKit JS Token (JWT, origin-bound — cek quota abuse)", SevLow
 	}
 	return "JSON Web Token (JWT)", SevLow
+}
+
+// isAppleMapKitJWT: token MapKit JS — ES256, kid = Key ID 10 char, iss = Team ID
+// 10 char, klaim `origin`. Dirancang untuk ditanam di halaman web dan dibatasi
+// per origin (audit-2026-12: satu token ini menghasilkan 8.7k baris di BMKG).
+func isAppleMapKitJWT(token string, claims map[string]any) bool {
+	iss, _ := claims["iss"].(string)
+	if _, ok := claims["origin"].(string); !ok || len(iss) != 10 || !allASCIIAlnum(iss) {
+		return false
+	}
+	seg, _, _ := strings.Cut(token, ".")
+	raw, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(seg, "="))
+	if err != nil {
+		return false
+	}
+	var h struct {
+		Alg string `json:"alg"`
+		Kid string `json:"kid"`
+	}
+	if json.Unmarshal(raw, &h) != nil {
+		return false
+	}
+	return h.Alg == "ES256" && len(h.Kid) == 10 && allASCIIAlnum(h.Kid)
 }
 
 func jwtClaims(token string) map[string]any {
@@ -1646,7 +1715,7 @@ func credPlaceholder(match string) bool {
 // dropFinding menampung guard per-pola tambahan (audit 2026-11). Dipakai di jalur
 // serial maupun paralel agar perilakunya identik.
 func dropFinding(p *Pattern, match, lineText string) bool {
-	if p.Name == "PostgreSQL .pgpass entry" && reIPv6Line.MatchString(lineText) {
+	if p.Name == "PostgreSQL .pgpass entry" && (reIPv6Line.MatchString(lineText) || pgpassLooksLikeLog(match)) {
 		return true
 	}
 	if (strings.Contains(p.Name, "URI") || strings.Contains(p.Name, "URL")) && credPlaceholder(match) {
@@ -2718,6 +2787,10 @@ func emit(cfg *Config, fd Finding, outWriter io.Writer, js *jsonStream, stats *o
 	if !emitDedup.first(fd) {
 		return
 	}
+	// audit-2026-12: konstanta LOW/INFO yang sama di host yang sama → sekali saja.
+	if host := collapseKey(fd); host != "" && !collapseSeen.first(Finding{URL: host, Pattern: fd.Pattern, Match: fd.Match}) {
+		return
+	}
 	if cfg.OutputJSON && js != nil {
 		capped := fd
 		if len(capped.Match) > 4096 && len([]rune(capped.Match)) > 4096 {
@@ -2949,6 +3022,7 @@ func main() {
 		flagProxy       = flag.String("proxy", "", "Explicit proxy URL (default: HTTP(S)_PROXY env)")
 		flagNoDecode    = flag.Bool("no-decode", false, "Disable obfuscated-layer decode pass (faster, fewer findings)")
 		flagNoWindow    = flag.Bool("no-window", false, "Run each gated regex over the whole body instead of literal windows (slower; debugging)")
+		flagAllOcc      = flag.Bool("all-occurrences", false, "Report every URL for repeated LOW/INFO values (default: once per host+pattern+value)")
 		flagJSCrawl     = flag.Int("js-crawl", 0, "On HTML targets, also fetch and scan up to N same-host <script src> files (0=off)")
 	)
 	var headers multiFlag
@@ -2966,6 +3040,7 @@ func main() {
 	noPublicGlobal = *flagNoPublic
 	noDecodeGlobal = *flagNoDecode
 	noWindowGlobal = *flagNoWindow
+	collapseRepeatsGlobal = !*flagAllOcc
 
 	if *flagVersion {
 		fmt.Printf("secrethunter2 v%s\n", version)

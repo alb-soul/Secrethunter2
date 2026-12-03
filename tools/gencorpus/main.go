@@ -229,6 +229,24 @@ var trapGenerators = []func() string{
 		raw[0], raw[5] = 0x00, 0xff
 		return `authorization: Basic ` + base64.StdEncoding.EncodeToString(raw)
 	},
+	// audit-2026-12 (dari output pipeline nyata):
+	// embed secret WordPress oEmbed format=xml — wp_generate_password(10) per render
+	func() string {
+		s := rs(alnum, 10)
+		return `<html>&lt;blockquote class="wp-embedded-content" data-secret="` + s + `"&gt;&lt;/blockquote&gt;&lt;iframe src="https://x/embed/#?secret=` + s + `" data-secret="` + s + `"&gt;</html>`
+	},
+	// slug kalimat dengan huruf non-ASCII (RE2 \b hanya ASCII)
+	func() string { return `<a data-title="Vil_en_VPN_gøre_min_forbindelse_i_Tyrkiet_langsommere?">` },
+	// baris log bertanggal yang mirip .pgpass
+	func() string { return "\n07-03-2015:18:44:" + rs(digits, 2) + ":-+CBM: 1872,50,1\n" },
+	// query string ter-escape HTML berisi password contoh
+	func() string { return `token?grant_type=password&amp;password=PPPPPP&amp;client_id=IIIIIIII` },
+	// ekspresi kode tanpa kutip sebagai nilai. (Nilai berkutip seperti
+	// "scopedHeaderAndFooter" dan contoh docs RFC 6749 sengaja TETAP dilaporkan
+	// — LOW / INFO berlabel — jadi tidak dijadikan jebakan FP.)
+	func() string {
+		return `var modalToken=_getBoxIFrameElement(e);x={modalKey:someModalConfigurationValue};`
+	},
 	// oauth: diikuti identifier panjang (bukan Twitch token)
 	func() string { return `{oauth:handleOauthCallbackRedirectUri,state:s}` },
 	// Mailgun/Mailchimp-ish di dalam kata lain

@@ -6,6 +6,41 @@
 
 ---
 
+## 0-B. Audit 2026-12 (v2.6.0) — false positive dari output pipeline nyata
+
+Sumber: 1707 file `secrets.txt` hasil reconin3/scantarget3 (19.783 baris unik). Kelas FP yang masih
+muncul di v2.5.0 diverifikasi ulang dengan mengambil halaman aslinya dan membaca konteks mentahnya.
+
+**Prinsip:** hanya dibuang bila *terbukti* bukan secret. Nilai yang tidak cocok pola layanan
+mana pun (secret custom, password lemah, token internal) sering justru temuan paling bernilai,
+jadi tidak ada filter "tanpa digit / camelCase / kebab → buang" untuk nilai berkutip. Kunci yang
+publik by design tetapi bisa disalahgunakan (quota/usage abuse) tetap **LOW** sebagai lead.
+
+| Kelas | Bukti | Perlakuan (`fpguards.go`) |
+|---|---|---|
+| WordPress oEmbed `data-secret="Xy12AbCd9Q"` / `embed/#?secret=` (Generic Secret LOW) | `wp-includes/embed.php`: `$secret = wp_generate_password( 10, false )`; 3 request ke endpoint yang sama → 3 nilai berbeda | **dibuang** bila tepat 10 alfanumerik setelah `data-secret=` / `#?secret=` (semua varian escape) |
+| `re_min_forbindelse_i_Tyrkiet_langsommere` (Resend HIGH) | `data-title="…gøre_min_forbindelse…"` — `\b` RE2 hanya ASCII | **dibuang** (hanya pola berprefiks layanan): token menempel pada huruf Unicode; slug ≥3 segmen kata |
+| `.pgpass` `07-03-2015:18:44:56:-+CBM:` | baris log modem di forum | **dibuang** bila host berbentuk tanggal / port+db+user semuanya angka |
+| `_getBoxIFrameElement` (Modal MEDIUM), `password=widgetData…password;` | nilai TANPA kutip yang diikuti `(` `,` `;` `)` `}` `.x` = ekspresi kode | **dibuang**; baris env tanpa kutip (`SECRET=superSecretKey`) dan semua nilai berkutip tetap dilaporkan |
+| `PPPPPP&amp`, `myPassword!&amp` | `password=PPPPPP&amp;client_id=…` (query ter-escape HTML) | **dipotong** sebelum entitas lalu dicek ulang (`PPPPPP` = placeholder; `myPassword!` tetap dilaporkan) |
+| Contoh dokumentasi: `2YotnFZFEjr1zCsicMWpAA`, `tGzv3JOkF0XG5Qx2TlKWIA` (RFC 6749 §4.1.4/§5.1, juga di bantuan ArcGIS REST/TIBCO/Microsoft); key Stripe docs `sk_test_4eC39…`/`pk_test_TYooMQ…` (arsip api/authentication 2020, docs/js 2021), `pk_test_6pRN…`/`sk_test_BQok…` (docs/checkout 2014–2015, stripe.js 2016); signature default jwt.io | diverifikasi dari sumber resmi/arsipnya | **tidak dibuang**: dilabel `… (nilai contoh dokumentasi publik)` INFO, *exact match* seluruh nilai (beda 1 char = temuan biasa). Situs yang checkout-nya tersambung ke key docs Stripe (mis. `pk_test_6pRN…` ×159 di dev/beta) tetap terlihat |
+| JWT `mapKit:"eyJraWQ…"` ×8720 (BMKG) | ES256, `kid`/`iss` 10 char, klaim `origin` = Apple MapKit JS | `Apple MapKit JS Token (JWT, origin-bound — cek quota abuse)` **LOW**: origin hanya dicek via header `Origin` yang bisa dipalsukan di luar browser |
+| Weglot `api_key: 'wg_…'` | key memang di snippet frontend; risikonya miskonfigurasi tanpa whitelist domain → host lain memakai kuota | **LOW** (dari MEDIUM) sebagai lead, bukan INFO |
+| Stripe `pk_test_` | publishable key mode test (hanya membuat token test) | pola dipisah: `pk_test_` **INFO** (publik) / `rk_test_` **MEDIUM** |
+| ribuan baris identik (`cartoApiKey` ×8720, MapKit ×8720) | konstanta frontend di setiap halaman | LOW/INFO **diringkas** per host+pola+nilai (nilai berbeda tidak pernah digabung); `--all-occurrences` untuk semua URL |
+
+Hasil: halaman nyata 21 → 3 baris (MapKit LOW, Weglot LOW, `cartoApiKey` LOW); halaman BMKG yang
+sama di 50 URL 100 → 2 baris; corpus dengan jebakan baru FP 245 → 0, recall 976/976 tetap.
+Sampel secret custom (`internalservicekey`, `prod-signing-key`, `MyCompanyKey`, `tok_live_internal_v2`)
+dilaporkan sama seperti v2.5.0.
+
+**Celah lama (ada sejak sebelum audit ini, belum diubah):** `jwtSecret = "mysecretkey"` dan
+`password = "letmeinplease"` dibuang `isHumanCredFP` (huruf kecil semua, tanpa digit, < 16 char);
+`JWT_SECRET=mysecretkey` (env tanpa kutip, kunci non-password), `x-api-key: <hex>` (header tanpa
+kutip) dan `token: "…"` tidak punya pola. Perlu dilonggarkan dengan uji noise tersendiri.
+
+---
+
 ## 0. Audit 2026-11b (v2.5.0)
 
 Kontrak yang dijaga: `--httpx-json <jsonl> --scope <domain> -o secrets.txt -t N -silent`,

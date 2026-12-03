@@ -305,8 +305,15 @@ var patterns = []Pattern{
 	{
 		// BUGFIX leaktest-2026-10: hanya sk_test/pk_live/rk_live/whsec yg ada;
 		// pk_test_/rk_test_ (publishable/restricted-test) lolos diam-diam.
-		Name:     "Stripe Test Publishable/Restricted Key",
-		Regex:    regexp.MustCompile(`(?:pk_test|rk_test)_[0-9A-Za-z]{10,}`),
+		// audit-2026-12: dipisah — pk_test_ publik by design (INFO, lihat
+		// publicByDesign), rk_test_ = restricted key mode test (MEDIUM).
+		Name:     "Stripe Test Publishable Key",
+		Regex:    regexp.MustCompile(`\bpk_test_[0-9A-Za-z]{10,120}\b`),
+		Severity: SevLow,
+	},
+	{
+		Name:     "Stripe Test Restricted Key",
+		Regex:    regexp.MustCompile(`\brk_test_[0-9A-Za-z]{10,120}\b`),
 		Severity: SevMedium,
 	},
 
@@ -1157,15 +1164,18 @@ var patterns = []Pattern{
 	// Weglot API keys always start with "wg_" followed by ~32 alphanumeric chars
 	// This direct prefix match catches keys even without "weglot" keyword context
 	{
+		// audit-2026-12: key Weglot memang ditanam di snippet frontend; yang
+		// dicari adalah MISKONFIGURASI (tanpa whitelist domain → host lain bisa
+		// memakai kuota terjemahan). Lead untuk diverifikasi → LOW, bukan INFO.
 		Name:     "Weglot API Key",
 		Regex:    regexp.MustCompile(`\bwg_[A-Za-z0-9]{28,40}\b`),
-		Severity: SevMedium,
+		Severity: SevLow,
 	},
 	// Fallback: context-based match if key doesn't have wg_ prefix (older format)
 	{
 		Name:       "Weglot API Key (context)",
 		Regex:      regexp.MustCompile(`(?i)weglot[_\-\s]*(?:api[_\-\s]*)?key["\']?\s*[=:]\s*['"]?([A-Za-z0-9]{30,50})['"]?`),
-		Severity:   SevMedium,
+		Severity:   SevLow, // lihat catatan Weglot API Key di atas
 		MatchGroup: 1,
 	},
 

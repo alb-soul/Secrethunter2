@@ -149,6 +149,7 @@ go vet ./... && go test ./...
 | `--js-crawl` | — | Follow up to N same-host `<script src>` and scan them | 0 (off) |
 | `--no-decode` | — | Disable obfuscated-layer decode pass | false |
 | `--no-window` | — | Run gated regexes over the whole body (debug; slower) | false |
+| `--all-occurrences` | — | Laporkan setiap URL untuk nilai LOW/INFO yang berulang (default: sekali per host+pola+nilai) | false |
 | `--version` | — | Print version and exit | — |
 
 ### Output & exit code
@@ -157,6 +158,10 @@ go vet ./... && go test ./...
   (newline/tab di dalam nilai, mis. private key PEM, di-escape menjadi `\n`/`\t`); nilai
   dipotong 120 karakter seperti sebelumnya (`--json` memuat nilai penuh s/d 4096).
 - Baris identik (url + pola + nilai) hanya ditulis sekali.
+- Sejak v2.6.0: temuan **LOW/INFO** dengan nilai yang sama di host yang sama hanya dilaporkan
+  untuk URL pertama (konstanta frontend seperti key peta/client ID yang tertanam di setiap halaman
+  dulu menghasilkan ribuan baris identik). CRITICAL/HIGH/MEDIUM tetap dilaporkan di setiap URL.
+  `--all-occurrences` mengembalikan perilaku lama.
 - Exit code: `0` normal · `1` error fatal (argumen, input tidak terbaca, **gagal menulis `-o`**) ·
   `2` ada temuan + `--fail-on-findings` · `130` dihentikan Ctrl-C (hasil yang ada tetap di-flush;
   Ctrl-C kedua = paksa keluar).

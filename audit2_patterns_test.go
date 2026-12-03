@@ -99,7 +99,7 @@ func TestAudit2BasicAuthMustDecode(t *testing.T) {
 
 func TestAudit2SupabaseJWTRole(t *testing.T) {
 	hdr := b64u(`{"alg":"HS256","typ":"JWT"}`)
-	sig := rep("SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c", 43)
+	sig := rep("Qk7wP2zR9xLm4vB8nT1yH6cJ3dF5gS0aEuWqYtIoPlKj", 43)
 	svc := hdr + "." + b64u(`{"iss":"supabase","ref":"abcdefghijklmnopqrst","role":"service_role","iat":1700000000,"exp":2000000000}`) + "." + sig
 	anon := hdr + "." + b64u(`{"iss":"supabase","ref":"abcdefghijklmnopqrst","role":"anon","iat":1700000000,"exp":2000000000}`) + "." + sig
 	user := hdr + "." + b64u(`{"sub":"1234567890","name":"John"}`) + "." + sig

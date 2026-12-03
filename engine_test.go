@@ -143,7 +143,7 @@ func engineSamples() []string {
 		`// credentials admin:HiddenInPlainSight`,
 		`machine api.example.com login deploy password S3cretDeploy99`,
 		"-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEA7bq9uG3vKx8LmNpQrStUvWxYz01" + rep("Ab3+", 300) + "\n",
-		`eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.` + b64u(`{"iss":"supabase","role":"service_role","pad":"`+rep("x1", 1500)+`"}`) + `.` + rep("SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c", 43),
+		`eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.` + b64u(`{"iss":"supabase","role":"service_role","pad":"`+rep("x1", 1500)+`"}`) + `.` + rep("Qk7wP2zR9xLm4vB8nT1yH6cJ3dF5gS0aEuWqYtIoPlKj", 43),
 		cat("CF_API_TOKEN=cf", "at_", tk(csA62, 40, 20), tk(csHex, 8, 21), "\n"),
 		cat(`OPENAI_API_KEY="sk-`, "proj-", tk(csB64URL, 74, 50), "T3BlbkFJ", tk(csB64URL, 74, 51), `"`),
 		cat("sk_", "live_", tk(csA62, 99, 52)),

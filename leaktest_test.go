@@ -4,7 +4,7 @@ import "testing"
 
 // ── leaktest-2026-10 ronde-1: pola baru ──
 func TestLeaktestNewPatterns(t *testing.T) {
-	fired(t, `const K="pk_test_51Ab3TestLeak7192XyZabcdefgh"`, "Stripe Test Publishable/Restricted Key", "MEDIUM")
+	fired(t, `const K="pk_test_51Ab3TestLeak7192XyZabcdefgh"`, "Stripe Test Publishable Key", "INFO") // audit-2026-12: publik by design
 	fired(t, `u="https://x-demo-1-default-rtdb.firebaseio.com"`, "Firebase Realtime Database URL", "LOW")
 	fired(t, `id="123456789012-testleakabcdefghij012345.apps.googleusercontent.com"`, "Google OAuth Client ID", "LOW") // audit-2026-11b: publik by design
 	fired(t, `pass: "TestLeak456"`, "Password assignment (pass/pwd)", "LOW")
