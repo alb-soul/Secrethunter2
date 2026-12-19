@@ -1,6 +1,6 @@
 # secrethunter2
 
-**Secret & Credential Scanner for Bug Bounty Recon** — detects 483 token/credential patterns across web responses, JS bundles, and local files.
+**Secret & Credential Scanner for Bug Bounty Recon** — detects 487 token/credential patterns across web responses, JS bundles, and local files.
 
 ```
  _____                     _   _   _             _
@@ -13,7 +13,7 @@
 
 ## Features
 
-- **483 verified patterns** — AWS, GCP, Azure, OpenAI, Anthropic, NVIDIA, Alibaba, Tencent, Discord, Slack, Stripe, JWT, private keys, DBURIs, and 150+ more
+- **487 verified patterns** — AWS, GCP, Azure, OpenAI, Anthropic, NVIDIA, Alibaba, Tencent, Discord, Slack, Stripe, JWT, private keys, DBURIs, and 150+ more
 - **JS bundle follower** (`--js-crawl N`) — follow same-host `<script src>` and scan the bundles where frontend secrets actually live
 - **Obfuscated-layer decode** — `\x`/`\u` escapes, `String.fromCharCode`, base64 blobs, `"a"+"b"` concat, reversed strings, one-hop constant propagation
 - **Aho-Corasick + windowed regex** (audit 2026-11b) — semua literal wajib dari semua pola dicari dalam satu pass; regex hanya dijalankan di jendela sekitar literal (±12× lebih cepat end-to-end, kesetaraan dengan full scan diuji; `--no-window` untuk debug)
@@ -22,7 +22,8 @@
 - **Parallel scanning** — work-stealing regex dispatch for bodies >1MB
 - **Evidence-safe output** — `-o` menulis berkas mode `0600` tanpa escape ANSI (aman di-grep, tidak membocorkan warna)
 - **CI/pipeline friendly** — `--min-severity` dan `--fail-on-findings` (exit 2)
-- **Body-reuse mode** — scan `httpx -json -irr` output without re-fetching (`--httpx-json`)
+- **Body-reuse mode** — scan `httpx -json -irr` output without re-fetching (`--httpx-json`); sejak v2.7.0 body yang identik (stub redirect, shell SPA di banyak URL) dipindai sekali dan temuannya dipakai ulang per URL — output identik, header tetap dipindai per record
+- **Assignment tanpa kutip** (v2.7.0) — `JWT_SECRET=…` (.env/compose/Spring), `x-api-key: <hex>`, `token: …` (YAML/INI), dan password huruf kecil (`letmeinplease`) di kunci password kuat; diuji terhadap noise i18n/OpenAPI/placeholder/JS minified/CSS/form HTML
 - **Keyword prefilter** — cheap literal gate before expensive regex, derived conservatively from each pattern
 - **FlareSolverr integration** — Cloudflare bypass with automatic cookie refresh on `403/429`
 - **Rate limiting** — global requests-per-second (`--rate`) and per-worker delay (`--delay`)
@@ -44,7 +45,7 @@
 | **Database** | MongoDB, PostgreSQL, MySQL, Redis, SMTP, Oracle JDBC, generic credential URIs, .pgpass, .netrc |
 | **SSH/Keys** | RSA, EC, OpenSSH, DSA, PKCS8, PGP, PuTTY PPK |
 
-Full list: `patterns.go` (pola inti) + `patterns_extra.go` (47 pola audit 2026-11) + `patterns_2026b.go` (34 pola audit 2026-11b: Anthropic OAuth, OpenAI admin, AWS AppSync/secretAccessKey, Azure Q~/Service Bus/Cosmos/APIM/Logic App, GCP SA JSON, Cloudflare `cfat_`, Heroku `HRKU-`, GitLab `glrt-`/`glagent-`, CircleCI/Buildkite/Docker/Contentful, npm `_auth`, Docker `config.json`, Kafka JAAS, JDBC, PayPal `A21AA`, Plaid, webhook Slack/Google Chat/IFTTT, New Relic `NRII-`, MailerSend, age).
+Full list: `patterns.go` (pola inti) + `patterns_extra.go` (47 pola audit 2026-11) + `patterns_2026b.go` (34 pola audit 2026-11b: Anthropic OAuth, OpenAI admin, AWS AppSync/secretAccessKey, Azure Q~/Service Bus/Cosmos/APIM/Logic App, GCP SA JSON, Cloudflare `cfat_`, Heroku `HRKU-`, GitLab `glrt-`/`glagent-`, CircleCI/Buildkite/Docker/Contentful, npm `_auth`, Docker `config.json`, Kafka JAAS, JDBC, PayPal `A21AA`, Plaid, webhook Slack/Google Chat/IFTTT, New Relic `NRII-`, MailerSend, age) + `patterns_2026c.go` (3 pola assignment tanpa kutip v2.7.0: JWT secret env, `x-api-key` hex, `token:` YAML/config).
 
 ## Installation
 
@@ -150,6 +151,7 @@ go vet ./... && go test ./...
 | `--no-decode` | — | Disable obfuscated-layer decode pass | false |
 | `--no-window` | — | Run gated regexes over the whole body (debug; slower) | false |
 | `--all-occurrences` | — | Laporkan setiap URL untuk nilai LOW/INFO yang berulang (default: sekali per host+pola+nilai) | false |
+| `--no-body-cache` | — | `--httpx-json`: pindai ulang body identik alih-alih memakai ulang temuannya (debug/pembanding; output sama, lebih lambat) | false |
 | `--version` | — | Print version and exit | — |
 
 ### Output & exit code
@@ -168,6 +170,10 @@ go vet ./... && go test ./...
 - `--httpx-json`: baris JSONL raksasa (> 8× `--max-size`) dilewati tanpa menghentikan pembacaan;
   header dibaca dari `raw_header`, atau dari map `header` bila `raw_header` tidak ada; body biner
   (`content_type` image/font/…, atau U+FFFD/NUL dominan) dilewati, header-nya tetap di-scan.
+- Sejak v2.7.0 (`--httpx-json`): body yang isinya identik dipindai sekali; temuannya dipakai ulang
+  untuk setiap URL ber-body sama (format, urutan, dan isi baris tidak berubah — `--no-body-cache`
+  untuk membandingkan). Pola baru v2.7.0: `JWT Secret assignment bare (env/config)` HIGH,
+  `X-API-Key header value (hex)` MEDIUM, `Token assignment (YAML/config)` MEDIUM.
 
 ## Severity Levels
 
@@ -198,6 +204,24 @@ cat subdomains.txt | httpx -json -irr -o httpx.json
 ```
 
 ## Performance
+
+### v2.7.0 — cache body `--httpx-json` (output identik)
+
+Benchmark in-process `BenchmarkHTTPXJSONPipeline` (tanpa IO disk), WSL, i5-1135G7 8 thread,
+`--no-body-cache` vs default:
+
+| Corpus (`tools/gencorpus`) | `-t 2` | `-t 8` | Temuan |
+|---|---|---|---|
+| `-n 300 -big 0 -dup 2000 -blobs 40` (103 MB; 85% record ber-body duplikat + 40 body unik padat decode) | 180.7 s → **49.5 s** | 107.7 s → **34.0 s** | 2184 = 2184 |
+| default `-n 1500 -big 3` (65 MB; tanpa body duplikat) | 5.2–5.4 s → 5.3–5.4 s | 3.3–3.4 s → 3.4–3.5 s | 1010 = 1010 |
+
+Sisa waktu pada corpus dup adalah body unik (cache tidak membantu body yang hanya muncul sekali).
+Output `-t 1` teks dan `--json` byte-identik dengan v2.6.0 pada kedua corpus. Reproduksi:
+
+```bash
+go run ./tools/gencorpus -o /tmp/dup.jsonl -n 300 -big 0 -dup 2000 -blobs 40
+SH2_CORPUS=/tmp/dup.jsonl SH2_THREADS=2 go test -run '^$' -bench HTTPXJSONPipeline -benchtime 1x
+```
 
 ### audit 2026-11b — corpus sintetis (`tools/gencorpus`, 55 MB JSONL, 1503 record, 3 body 5–9 MB)
 

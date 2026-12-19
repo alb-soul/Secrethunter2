@@ -1,8 +1,83 @@
 # AUDIT — secrethunter2 (November 2026)
 
+> **Terbaru: v2.7.0** — recall assignment + cache body httpx-json, lihat §0-C di bawah.
+>
 > **Lanjutan: audit 2026-11b (v2.5.0)** — lihat [§0](#0-audit-2026-11b-v250) di bawah.
 > Bagian §1–§10 adalah audit pertama (v2.4.0) dan dibiarkan sebagai catatan sejarah;
 > item OPEN #10 (SIGINT httpx-json) dan #13 (newline di output) kini **FIXED** di 2026-11b.
+
+---
+
+## 0-C. Sesi 2026-12b (v2.7.0) — recall assignment + cache body httpx-json
+
+Kontrak Recon-wild tidak berubah (`--httpx-json … --scope … -o … -t N -silent`, format baris
+`[SEVERITY] Nama | nilai | url`). Satu flag opsional baru: `--no-body-cache`.
+
+### Butir 17 — recall (A1/A2), dengan uji noise
+
+| | Masalah (celah lama §0-B) | Perubahan |
+|---|---|---|
+| A1 | `password = "letmeinplease"`, `jwtSecret = "mysecretkey"` dibuang `isHumanCredFP` (huruf kecil, tanpa digit, < 16 char) | dipertahankan bila kunci di kirinya kunci password kuat (`password/passwd/pwd/pass/passphrase`, `db_password`, `adminPassword`; bukan `forgotPassword`, `passwordHint`, `data-password=`) atau secret JWT, dan nilainya bukan terjemahan "password"/aturan validasi/nama field/placeholder; tidak berlaku di baris JS minified (`assignguards.go`) |
+| A2 | `JWT_SECRET=…` tanpa kutip, `x-api-key: <hex>`, `token: …` (YAML/INI) tanpa pola | 3 pola generik tanpa kutip (`patterns_2026c.go`): JWT secret env/compose/Spring **HIGH**, x-api-key hex ≥32 **MEDIUM**, `token:` awal baris dengan nilai acak (digit, ≥3 pergantian huruf↔digit, entropi ≥3 bit) **MEDIUM** |
+
+Nilai berkutip tetap milik pola lama dan pola baru generik + di-append paling akhir, sehingga
+temuan lama tidak berubah (diuji: korpus default byte-identik dengan v2.6.0).
+
+| Uji (`audit4_recall_test.go`, 22 positif + 67 noise) | v2.6.0 | v2.7.0 |
+|---|---|---|
+| TP / FN | 2 / 20 | **22 / 0** |
+| sampel noise ber-temuan (i18n, OpenAPI, placeholder, JS minified, CSS, form HTML, `token:` variabel/template) | 0 | **0** |
+| korpus `gencorpus -n 300 -assign 600`: TP | 194/494 | **494/494** |
+| korpus `-assign`: FP jebakan | 8 | 8 (identik — FP lama, lihat di bawah) |
+
+**FP lama yang sengaja tidak diubah** (hasil lama harus identik): `Username + Password pair
+assignment` HIGH pada label i18n `login:"Anmelden",password:"kennwort"`, dan nilai huruf kecil
+≥16 char di atribut HTML (`data-password="togglevisibility"`). Kandidat perbaikan berikutnya.
+
+### B1 — cache temuan per hash body (`bodycache.go`)
+
+`scanContent(url, body)` adalah fungsi murni dari isi body (URL hanya mengisi `Finding.URL`;
+dedupe internal membandingkan temuan ber-URL sama). Temuan body dihitung sekali per kunci
+(2× maphash berseed acak + panjang), URL ditulis ulang per record; header tetap dipindai per
+record. `Match` di-clone, memori dibatasi 32 MB (FIFO), record ber-body sama yang tiba bersamaan
+menunggu pemindaian pertama.
+
+Bukti identik: `-t 1` teks dan `--json` byte-identik dengan v2.6.0 di korpus std, dup, dan
+assign (terhadap biner A); `-t 8` identik setelah diurutkan (urutan antar-worker memang tidak
+deterministik sejak dulu, dan Recon-wild menjalankan `sort -u` pada `secrets.txt`).
+Uji: `TestHTTPXJSONDuplicateBodyScannedOnce` (kode lama 29× waktu satu record → 1.3×),
+`TestBodyCache*`, `TestHTTPXJSONBodyCacheOnOffIdentical` (`-race` bersih).
+
+| `BenchmarkHTTPXJSONPipeline` (in-process, i5-1135G7 8 thread) | cache off | cache on |
+|---|---|---|
+| corpus dup (`-n 300 -big 0 -dup 2000 -blobs 40`, 103 MB), `-t 2` | 180.7 s | **49.5 s** (3.65×) |
+| corpus dup, `-t 8` | 107.7 s | **34.0 s** (3.17×) |
+| corpus default (65 MB, tanpa body duplikat), `-t 2` / `-t 8` | 5.2–5.4 / 3.3–3.4 s | 5.3–5.4 / 3.4–3.5 s |
+
+Sisa waktu corpus dup = 40 body unik padat decode (cache tidak membantu body yang hanya muncul
+sekali). Corpus sintetis ini lebih berat di decode daripada host nyata (96% vs 78% waktu), jadi
+angka hematnya tidak bisa dipindah 1:1 ke data nyata; eksperimen skip-duplikat pada data nyata
+(48 → 27 s, 42 → 21 s) adalah rujukan yang lebih dekat.
+
+### B2 — pindai ulang hanya bagian varian decode yang berubah: TIDAK dikerjakan
+
+Tidak bisa dibuktikan identik:
+
+1. Guard pasca-regex membaca **seluruh baris** (`isHumanCredFP` → `looksLikeMinifiedJS`, penanda
+   UI, `<input`; `.pgpass` → IPv6; Twitter/Square → `data:`). Contoh balik: `evalReversed` mengubah
+   `"…".split("").reverse()` menjadi `"…"` (4 tanda baca hilang per kemunculan); baris bisa turun
+   di bawah ambang "minified" sehingga `password=…` di bagian lain baris yang TIDAK berubah baru
+   lolos di varian (`(decoded)`). Region sempit melewatkannya; region aman = seluruh baris yang
+   berubah = seluruh body untuk bundle minified satu baris (tanpa penghematan).
+2. Enumerasi leftmost-first `FindAll` bergantung pada posisi match sebelumnya; potongan region
+   bisa menghasilkan match berbeda di tepi region (kasus yang di engine window ditangani dengan
+   membuang match di tepi + fallback full scan, dan hanya diuji empiris).
+
+Profil (`BenchmarkScanCorpus`, korpus std): pass decode 66% CPU, tetapi pemindaian semua teks
+(body + varian) hanya ±20%; biaya terbesar justru transformasi decode itu sendiri —
+`propagateVars` 36% (regex `reVarAssign` + `reIdent` atas seluruh body untuk tiap varian) dan
+pencarian `reB64Blob` 15%. Kandidat lanjutan yang bisa dibuktikan identik lewat uji diferensial
+melawan regex aslinya: pengganti tulisan-tangan untuk `reVarAssign`/`reIdent`/`reB64Blob`.
 
 ---
 
@@ -38,6 +113,7 @@ dilaporkan sama seperti v2.5.0.
 `password = "letmeinplease"` dibuang `isHumanCredFP` (huruf kecil semua, tanpa digit, < 16 char);
 `JWT_SECRET=mysecretkey` (env tanpa kutip, kunci non-password), `x-api-key: <hex>` (header tanpa
 kutip) dan `token: "…"` tidak punya pola. Perlu dilonggarkan dengan uji noise tersendiri.
+→ **FIXED di v2.7.0** (§0-C).
 
 ---
 
@@ -110,6 +186,7 @@ konteks + body >1 MB + 400 body corpus). `--no-window` tersedia sebagai escape h
 
 - Varian decode (`decodedVariants`) masih memindai ulang seluruh varian (kini murah karena window,
   tapi changed-region scanning masih bisa ±2× lagi pada bundle besar ber-escape).
+  → v2.7.0: dievaluasi, tidak dikerjakan (tidak bisa dibuktikan identik; lihat §0-C B2).
 - Memori puncak saat satu baris JSONL 70 MB: ±300 MB (baris + string hasil decode); di bawah batas
   `--response-size-to-save 10MB` httpx baris tidak akan sebesar itu.
 - Rotasi/pembersihan riwayat git untuk secret lama di komentar (§5) tetap tindakan manual.
