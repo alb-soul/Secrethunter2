@@ -21,6 +21,14 @@
 //
 //	go run ./tools/gencorpus -o /tmp/corpus.jsonl -n 1500 -big 3
 //	go run ./tools/gencorpus -o /tmp/oversize.jsonl -n 50 -oversize
+//	go run ./tools/gencorpus -o /tmp/dup.jsonl -n 300 -big 0 -dup 2000 -blobs 40
+//
+// -dup / -blobs (v2.7.0) meniru host nyata pipeline Recon-wild: banyak record
+// dengan body IDENTIK (stub redirect, halaman 404, shell SPA yang sama di banyak
+// URL — header tiap record tetap berbeda) dan body unik yang padat blob
+// base64/JWT/escape sehingga pass decode bekerja keras. Secret di shell SPA
+// hanya terlihat setelah decode. Keduanya default 0: tanpa flag, corpus yang
+// dihasilkan byte-identik dengan versi sebelumnya (seed sama).
 package main
 
 import (
@@ -307,6 +315,9 @@ func main() {
 	oversize := flag.Bool("oversize", false, "sisipkan satu baris > 64 MB di tengah file")
 	scope := flag.String("scope", "target.test", "domain scope")
 	seed := flag.Int64("seed", 20261116, "seed RNG")
+	dup := flag.Int("dup", 0, "record tambahan ber-body duplikat (stub redirect/404/shell SPA)")
+	blobs := flag.Int("blobs", 0, "record tambahan ber-body unik padat blob base64/JWT/escape")
+	assign := flag.Int("assign", 0, "record tambahan TP/jebakan pola assignment v2.7.0 (password huruf kecil, JWT_SECRET=, x-api-key hex, token:)")
 	flag.Parse()
 	rng = rand.New(rand.NewSource(*seed))
 
@@ -408,5 +419,218 @@ func main() {
 		}
 		write(rec{URL: u, StatusCode: 200, Body: b.String(), RawHeader: stdHdr("application/javascript"), ContentType: "application/javascript"})
 	}
-	fmt.Fprintf(os.Stderr, "gencorpus: %d record normal + %d big, %d secret ditanam → %s\n", *n, *big, planted, *out)
+	if *dup > 0 {
+		writeDup(*dup, *scope, write, tp, stdHdr)
+	}
+	for i := 0; i < *blobs; i++ {
+		u := fmt.Sprintf("https://%s/tp/blob/chunk.%d.js", host(), i)
+		body, plants := decodeHeavyBody(200<<10 + rng.Intn(800<<10))
+		for _, p := range plants {
+			tp(u, p)
+		}
+		write(rec{URL: u, StatusCode: 200, Body: body, RawHeader: stdHdr("application/javascript"), ContentType: "application/javascript"})
+	}
+	for i := 0; i < *assign; i++ {
+		if i%2 == 0 {
+			p, body, ct := assignTP(i / 2)
+			u := fmt.Sprintf("https://%s/tp/assign/%d", host(), i)
+			tp(u, p)
+			write(rec{URL: u, StatusCode: 200, Body: body, RawHeader: stdHdr(ct), ContentType: ct})
+		} else {
+			body, ct := assignTrap(i / 2)
+			u := fmt.Sprintf("https://%s/trap/assign/%d", host(), i)
+			write(rec{URL: u, StatusCode: 200, Body: body, RawHeader: stdHdr(ct), ContentType: ct})
+		}
+	}
+	fmt.Fprintf(os.Stderr, "gencorpus: %d record normal + %d big + %d dup + %d blob + %d assign, %d secret ditanam → %s\n", *n, *big, *dup, *blobs, *assign, planted, *out)
+}
+
+// rsMixed: string acak alnum dengan banyak pergantian huruf↔digit (bentuk
+// token acak yang lolos guard entropi pola `token:`).
+func rsMixed(n int) string {
+	for {
+		s := rs(alnum, n)
+		t := 0
+		for i := 1; i < len(s); i++ {
+			da, db := s[i-1] >= '0' && s[i-1] <= '9', s[i] >= '0' && s[i] <= '9'
+			if da != db {
+				t++
+			}
+		}
+		if t >= 4 {
+			return s
+		}
+	}
+}
+
+// lowerPass: password huruf kecil gabungan kata (bentuk password lemah nyata).
+func lowerPass() string {
+	words := []string{"letmein", "sunshine", "dragon", "monkey", "forever", "trustno", "correct", "horse", "battery", "staple", "orange", "purple", "summer", "winter", "please", "falcon"}
+	for {
+		s := words[rng.Intn(len(words))] + words[rng.Intn(len(words))]
+		if len(s) >= 10 && !looksPlaceholder(s) {
+			return s
+		}
+	}
+}
+
+// assignTP: secret pada bentuk assignment yang baru dicakup v2.7.0.
+func assignTP(k int) (plant, string, string) {
+	switch k % 6 {
+	case 0:
+		v := rsMixed(24)
+		return plant{"jwt-secret-env", "", v}, "APP_ENV=production\nAPP_DEBUG=false\nJWT_SECRET=" + v + "\nDB_HOST=db\n", "text/plain"
+	case 1:
+		v := lowerPass()
+		return plant{"password-lowercase", "", v}, "module.exports = {\n  db: {\n    host: \"db.internal\",\n    password: \"" + v + "\",\n  },\n};\n", "application/javascript"
+	case 2:
+		v := rs(hexL, 40)
+		for !strings.ContainsAny(v, "abcdef") || !strings.ContainsAny(v, digits) {
+			v = rs(hexL, 40)
+		}
+		return plant{"x-api-key-hex", "", v}, "<pre><code>curl -H \"x-api-key: " + v + "\" https://api.internal.example/v2/orders</code></pre>", "text/html"
+	case 3:
+		v := rsMixed(28)
+		return plant{"yaml-token", "", v}, "service:\n  name: billing\n  auth:\n    token: " + v + "\n    timeout: 30\n", "application/x-yaml"
+	case 4:
+		v := lowerPass()
+		return plant{"jwtsecret-lowercase", "", v}, "const config = {\n  jwtSecret: \"" + v + "\",\n  expiresIn: \"1h\"\n};\n", "application/javascript"
+	default:
+		v := rsMixed(20)
+		return plant{"jwt-secret-compose", "", v}, "services:\n  api:\n    environment:\n      - NODE_ENV=production\n      - JWT_SECRET=" + v + "\n", "application/x-yaml"
+	}
+}
+
+// assignTrap: noise yang TIDAK boleh menghasilkan temuan (i18n, OpenAPI,
+// placeholder .env.example, template CI/Helm, JS minified, CSS, form HTML).
+func assignTrap(k int) (string, string) {
+	switch k % 8 {
+	case 0:
+		return "{\n  \"login\": \"Inloggen\",\n  \"password\": \"wachtwoord\",\n  \"forgotPassword\": \"vergeten\",\n  \"token\": \"Toegangscode\"\n}\n", "application/json"
+	case 1:
+		return "components:\n  schemas:\n    Login:\n      properties:\n        password:\n          type: string\n          format: password\n        token:\n          type: string\n", "application/x-yaml"
+	case 2:
+		return "JWT_SECRET=changeme\nJWT_SECRET_KEY=your-256-bit-secret\nAPP_JWT_SECRET=${JWT_SECRET}\nAPI_TOKEN=\ntoken: ${TOKEN}\nx-api-key: <your-api-key>\n", "text/plain"
+	case 3:
+		return "jobs:\n  release:\n    steps:\n      - uses: actions/checkout@v4\n        with:\n          token: ${{ secrets.GITHUB_TOKEN }}\n      - run: helm upgrade --set token={{ .Values.token }}\n", "application/x-yaml"
+	case 4:
+		return `!function(e){e.exports={login:"Anmelden",password:"kennwort",token:e.token,jwtSecret:n.jwtSecret,headers:{"x-api-key":r.apiKey}}}(window);` + fillerJS(400), "application/javascript"
+	case 5:
+		return `.password-field{color:#333}input[type=password]{border:1px solid #ccc}.token-badge:hover{opacity:.8}`, "text/css"
+	case 6:
+		return `<form method="post"><label for="password">Password</label><input type="password" name="password" autocomplete="current-password" required><input type="hidden" name="token" value="{{csrf_token}}"><button data-password="toggleview">Show</button></form>`, "text/html"
+	default:
+		return "interface Env {\n  JWT_SECRET: string;\n  token: string;\n}\nconst JWT_SECRET = process.env.JWT_SECRET;\nexport const cfg = {\n  token: this.props.authenticationToken\n};\n", "application/typescript"
+	}
+}
+
+// hexEscape menulis s sebagai \xNN (dibuka oleh unescapeJS di pass decode).
+func hexEscape(s string) string {
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		fmt.Fprintf(&b, `\x%02x`, s[i])
+	}
+	return b.String()
+}
+
+// decodeHeavyBody: JS padat semua sinyal decodedVariants (\x/\u, fromCharCode,
+// reverse(), "a"+"b", blob base64 ter-atob, deklarasi var yang dipakai sekali)
+// plus JWT publik. Secret yang ditanam hanya terlihat setelah decode.
+func decodeHeavyBody(size int) (string, []plant) {
+	var b strings.Builder
+	var plants []plant
+	ghp := "ghp_" + rs(alnum, 36)
+	plants = append(plants, plant{"decode-hex-ghp", "", ghp})
+	akia := "AKIA" + rs(b32, 16)
+	plants = append(plants, plant{"decode-b64-akia", "", akia})
+	// JWT publik (anon Supabase, INFO) yang diulang di banyak tempat — segmen
+	// header/payload-nya ikut didecode decodeB64Blobs.
+	anon := jwt(`{"iss":"supabase","ref":"` + rs(lower, 20) + `","role":"anon","iat":1700000000,"exp":2000000000}`)
+	half := size / 2
+	planted := false
+	for b.Len() < size {
+		if rng.Intn(12) == 0 {
+			fmt.Fprintf(&b, `sb.k%d="%s";`, rng.Intn(9), anon)
+		}
+		if !planted && b.Len() > half {
+			fmt.Fprintf(&b, `var gk="%s";`, hexEscape(ghp))
+			fmt.Fprintf(&b, `var ak=atob("%s");`, base64.StdEncoding.EncodeToString([]byte(`{"accessKeyId":"`+akia+`"}`)))
+			planted = true
+		}
+		switch rng.Intn(9) {
+		case 0:
+			cfg := `{"theme":"dark","locale":"en-US","features":["` + rs(lower, 8) + `","` + rs(lower, 6) + `"],"build":"` + rs(hexL, 12) + `"}`
+			fmt.Fprintf(&b, `window.__C%s=JSON.parse(atob("%s"));`, rs(upper, 3), base64.StdEncoding.EncodeToString([]byte(cfg)))
+		case 1:
+			fmt.Fprintf(&b, `var m%s="\x68\x65\x6c\x6c\x6f\u0020\u0077\u006f\u0072\u006c\u0064";`, rs(lower, 3))
+		case 2:
+			fmt.Fprintf(&b, `t.msg="%s"+"%s"+"%s";`, rs(lower, 5), rs(lower, 6), rs(lower, 4))
+		case 3:
+			nm := rs(lower, 2) + rs(upper, 2)
+			fmt.Fprintf(&b, `var %s="%s";o.p={k:%s};`, nm, rs(alnum, 12), nm)
+		case 4:
+			fmt.Fprintf(&b, `x.v=String.fromCharCode(104,101,108,108,111,32,%d,%d);`, 97+rng.Intn(26), 97+rng.Intn(26))
+		case 5:
+			fmt.Fprintf(&b, `y.r="%s".split("").reverse().join("");`, rs(lower, 18))
+		case 6:
+			fmt.Fprintf(&b, `img.src="data:image/png;base64,%s";`, rs(b64, 400))
+		case 7:
+			fmt.Fprintf(&b, `s.sig="%s";`, rs(b64, 44))
+		default:
+			b.WriteString(fillerJS(300))
+		}
+	}
+	return b.String(), plants
+}
+
+// writeDup menambahkan n record yang body-nya diambil dari kumpulan kecil body
+// identik (seperti host nyata: 92% record ber-body sama). Header berbeda per
+// record; sebagian header memuat secret (wajib tetap di-scan per record).
+func writeDup(n int, scope string, write func(rec), tp func(string, plant), stdHdr func(string) string) {
+	hosts := make([]string, 12)
+	for i := range hosts {
+		hosts[i] = rs(lower, 6) + "." + scope
+	}
+	stub := `<html><head><title>301 Moved Permanently</title></head><body><center><h1>301 Moved Permanently</h1></center><hr><center>nginx</center></body></html>`
+	notFound := fillerHTML(1500, false) + `<h1>404 Not Found</h1></body></html>`
+	type shell struct {
+		body   string
+		plants []plant
+	}
+	var shells []shell
+	for i := 0; i < 3; i++ {
+		js, plants := decodeHeavyBody(60<<10 + rng.Intn(60<<10))
+		body := `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>App</title></head><body><div id="root"></div><script>` + js + `</script></body></html>`
+		shells = append(shells, shell{body, plants})
+	}
+	for i := 0; i < n; i++ {
+		h := hosts[rng.Intn(len(hosts))]
+		hdr := stdHdr("text/html")
+		var u, body string
+		var plants []plant
+		switch r := rng.Intn(10); {
+		case r < 5:
+			u = fmt.Sprintf("https://%s/fill/r/%d", h, i)
+			body = stub
+		case r < 6:
+			u = fmt.Sprintf("https://%s/fill/nf/%d", h, i)
+			body = notFound
+		default:
+			s := shells[rng.Intn(len(shells))]
+			u = fmt.Sprintf("https://%s/tp/spa/%d", h, i)
+			body, plants = s.body, s.plants
+		}
+		if rng.Intn(10) == 0 {
+			v := "ghp_" + rs(alnum, 36)
+			hdr = strings.TrimSuffix(hdr, "\r\n") + "X-Debug-Token: " + v + "\r\n\r\n"
+			if !strings.Contains(u, "/tp/") {
+				u = strings.Replace(u, "/fill/", "/tp/hdr-", 1)
+			}
+			plants = append(append([]plant(nil), plants...), plant{"dup-header-ghp", "", v})
+		}
+		for _, p := range plants {
+			tp(u, p)
+		}
+		write(rec{URL: u, StatusCode: 200, Body: body, RawHeader: hdr, ContentType: "text/html"})
+	}
 }
