@@ -8,8 +8,13 @@ package main
 // Tanpa SH2_CORPUS benchmark di-skip (CI tetap cepat).
 
 import (
+	"bytes"
 	"encoding/json"
+	"fmt"
+	"io"
 	"os"
+	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -56,6 +61,43 @@ func BenchmarkScanCorpus(b *testing.B) {
 		if n == 0 {
 			b.Fatal("tidak ada temuan")
 		}
+	}
+}
+
+// BenchmarkHTTPXJSONPipeline: mode kontrak --httpx-json penuh (parse JSONL,
+// scope, scan body+header, emit) dari memori, tanpa dan dengan cache body
+// (v2.7.0). Worker = SH2_THREADS (default GOMAXPROCS, sama seperti -t besar).
+//
+//	go run ./tools/gencorpus -o /tmp/dup.jsonl -n 300 -big 0 -dup 2000 -blobs 40
+//	SH2_CORPUS=/tmp/dup.jsonl go test -run '^$' -bench HTTPXJSONPipeline -benchtime 1x
+func BenchmarkHTTPXJSONPipeline(b *testing.B) {
+	path := os.Getenv("SH2_CORPUS")
+	if path == "" {
+		b.Skip("SH2_CORPUS tidak di-set")
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		b.Skip(err)
+	}
+	threads := runtime.GOMAXPROCS(0)
+	if n, err := strconv.Atoi(os.Getenv("SH2_THREADS")); err == nil && n > 0 {
+		threads = n
+	}
+	for _, cache := range []bool{false, true} {
+		b.Run(fmt.Sprintf("t=%d/cache=%v", threads, cache), func(b *testing.B) {
+			noBodyCacheGlobal = !cache
+			defer func() { noBodyCacheGlobal = false }()
+			b.SetBytes(int64(len(data)))
+			for i := 0; i < b.N; i++ {
+				resetEmitState()
+				stats := newOutputStats()
+				cfg := &Config{Scope: "target.test", Threads: threads, Silent: true, NoColor: true, MaxBodyBytes: 10 << 20}
+				if err := scanHTTPXJSONFrom(cfg, bytes.NewReader(data), io.Discard, nil, stats); err != nil {
+					b.Fatal(err)
+				}
+				b.ReportMetric(float64(stats.Total()), "findings")
+			}
+		})
 	}
 }
 

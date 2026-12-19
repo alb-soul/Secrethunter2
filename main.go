@@ -2497,7 +2497,12 @@ func scanHTTPXJSON(cfg *Config, outWriter io.Writer, js *jsonStream, stats *outp
 		return fmt.Errorf("opening httpx-json: %w", err)
 	}
 	defer f.Close()
+	return scanHTTPXJSONFrom(cfg, f, outWriter, js, stats)
+}
 
+// scanHTTPXJSONFrom: inti scanHTTPXJSON atas reader apa pun (benchmark
+// memakainya dari memori agar IO disk tidak ikut terukur).
+func scanHTTPXJSONFrom(cfg *Config, f io.Reader, outWriter io.Writer, js *jsonStream, stats *outputStats) error {
 	// Mode ini murni CPU-bound (tanpa jaringan): worker > jumlah CPU hanya
 	// menambah memori (tiap worker memegang body s/d 10 MB + salinannya).
 	workers := cfg.Threads
@@ -2509,13 +2514,19 @@ func scanHTTPXJSON(cfg *Config, outWriter io.Writer, js *jsonStream, stats *outp
 	jobs := make(chan jsonJob)
 	results := make(chan Finding, 500)
 
+	// v2.7.0: body identik (stub redirect, shell SPA) dipindai sekali — bodycache.go.
+	var cache *bodyCache
+	if !noBodyCacheGlobal {
+		cache = newBodyCache(bodyCacheMaxBytes)
+	}
+
 	var wg sync.WaitGroup
 	for i := 0; i < workers; i++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			for j := range jobs {
-				for _, fd := range scanRecord(j.url, j.body, j.header) {
+				for _, fd := range scanRecordCached(cache, j.url, j.body, j.header) {
 					results <- fd
 				}
 			}
@@ -2593,6 +2604,9 @@ func scanHTTPXJSON(cfg *Config, outWriter io.Writer, js *jsonStream, stats *outp
 	close(results)
 	<-done
 	logInfo(cfg, "httpx-json: %d record discan (in-scope), %d body biner dilewati", count, binSkip)
+	if cache != nil {
+		logVerbose(cfg, "[httpx-json] body-cache: %d body dari cache, %d dipindai", cache.hits.Load(), cache.misses.Load())
+	}
 	if bad > 0 {
 		logWarn(cfg, "httpx-json: %d baris bukan JSON valid dilewati", bad)
 	}
@@ -3038,6 +3052,7 @@ func main() {
 		flagNoDecode    = flag.Bool("no-decode", false, "Disable obfuscated-layer decode pass (faster, fewer findings)")
 		flagNoWindow    = flag.Bool("no-window", false, "Run each gated regex over the whole body instead of literal windows (slower; debugging)")
 		flagAllOcc      = flag.Bool("all-occurrences", false, "Report every URL for repeated LOW/INFO values (default: once per host+pattern+value)")
+		flagNoBodyCache = flag.Bool("no-body-cache", false, "With --httpx-json: rescan identical bodies instead of reusing their findings (debugging; slower)")
 		flagJSCrawl     = flag.Int("js-crawl", 0, "On HTML targets, also fetch and scan up to N same-host <script src> files (0=off)")
 	)
 	var headers multiFlag
@@ -3056,6 +3071,7 @@ func main() {
 	noDecodeGlobal = *flagNoDecode
 	noWindowGlobal = *flagNoWindow
 	collapseRepeatsGlobal = !*flagAllOcc
+	noBodyCacheGlobal = *flagNoBodyCache
 
 	if *flagVersion {
 		fmt.Printf("secrethunter2 v%s\n", version)
