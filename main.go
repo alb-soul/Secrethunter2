@@ -517,11 +517,17 @@ var genericPatterns = map[string]bool{
 	"Hardcoded password input value":                     true,
 	"Hardcoded password input value (value before type)": true,
 	"Encryption Key in code":                             true,
+	// v2.7.0 (patterns_2026c.go): assignment tanpa kutip
+	jwtBarePatternName:   true,
+	xAPIKeyPatternName:   true,
+	yamlTokenPatternName: true,
 }
 
 func init() {
 	patterns = append(patterns, extraPatterns...)
 	patterns = append(patterns, coveragePatterns2026b...)
+	// paling akhir: pola generik baru kalah dari semua pola lama di dedupe.
+	patterns = append(patterns, assignPatterns2026c...)
 	patternIndex = make(map[string]int, len(patterns))
 	for i, p := range patterns {
 		if _, dup := patternIndex[p.Name]; !dup {
@@ -1124,7 +1130,10 @@ func finalizeCandidate(rawURL, content string, li *lineIndex, pi, startPos, endP
 	if basicAuthPatterns[p.Name] && !basicAuthValid(match) {
 		return Finding{}, false
 	}
-	if humanCredPatterns[p.Name] && isHumanCredFP(p.Name, match, lt) {
+	if humanCredPatterns[p.Name] && isHumanCredFP(p.Name, match, lt, strongCredKey(credKeyBefore(content, startPos))) {
+		return Finding{}, false
+	}
+	if g := assignValueGuards[p.Name]; g != nil && g(match) {
 		return Finding{}, false
 	}
 	patternName := p.Name
@@ -1913,7 +1922,9 @@ func looksLikeSecretValue(pass string) bool {
 }
 
 // isHumanCredFP returns true if a human-cred match should be discarded.
-func isHumanCredFP(patternName, match, lineText string) bool {
+// strongKey: kunci di kiri nilai adalah kunci password/secret JWT yang kuat
+// (strongCredKey) — nilai huruf kecil yang masuk akal tidak dibuang (v2.7.0).
+func isHumanCredFP(patternName, match, lineText string, strongKey bool) bool {
 	m := normalizeCredValue(strings.TrimSpace(match))
 	ml := strings.ToLower(m)
 	ll := strings.ToLower(lineText)
@@ -2024,7 +2035,11 @@ func isHumanCredFP(patternName, match, lineText string) bool {
 		patternName == "Generic Secret / Password in code" {
 		if !looksLikeSecretValue(m) && !strings.ContainsAny(m, "0123456789!@#$%^&*") {
 			// allow mixed-case long secrets without digit
-			if !(len(m) >= 8 && hasMixedCase(m)) {
+			// v2.7.0 (A1): password huruf kecil (`letmeinplease`) di kunci
+			// password kuat juga dipertahankan — kecuali baris JS minified
+			// (bundle i18n: `{password:"wachtwoord"}`).
+			if !(len(m) >= 8 && hasMixedCase(m)) &&
+				!(strongKey && plausibleLowerSecret(m) && !looksLikeMinifiedJS(lineText)) {
 				return true
 			}
 		}

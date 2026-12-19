@@ -158,5 +158,12 @@ func engineSamples() []string {
 		`https://user:Zt8sQ1xVp3@internal.example.com/x`,
 		`username: "deployer", password: "Zt8sQ1xVp3Lm"`,
 		cat(`"clientSecret": "`, tk(csA62, 3, 12), "8Q~", tk(csA62+"_~.-", 34, 13), `"`),
+		// v2.7.0: assignment tanpa kutip (patterns_2026c.go) + A1
+		"JWT_SECRET=mysecretkey\n",
+		"    environment:\n      - JWT_SECRET=s3cr3t-signing-k3y\n",
+		"x-api-key: 3f2a9c1e4b7d4e2a9c1e3f2a9c1e4b7d\r\n",
+		"auth:\n  token: 8f3kLm2Qz9xYt7RwP4vNs6Bq1\n",
+		"token = a1b2c3d4e5f60718293a4b5c6d7e8f90",
+		`password = "letmeinplease"`,
 	}
 }

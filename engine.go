@@ -648,6 +648,47 @@ func prePgpass(content string) bool {
 	return false
 }
 
+// preLineToken: prefilter pola `token:` YAML/config (v2.7.0) — ada baris yang
+// diawali (setelah spasi/tab, `- ` opsional, kutip opsional) kata `token`
+// lalu `:`/`=`. Superset dari regex polanya (batas panjang regex tidak dicek),
+// jadi tidak pernah membuang match; literal "token" sendiri terlalu sering di
+// bundle JS (accessToken, csrfToken) untuk jadi gate yang berguna.
+func preLineToken(content string) bool {
+	for pos := 0; pos < len(content); {
+		i := pos
+		for i < len(content) && (content[i] == ' ' || content[i] == '\t') {
+			i++
+		}
+		if i < len(content) && content[i] == '-' {
+			i++
+			for i < len(content) && (content[i] == ' ' || content[i] == '\t') {
+				i++
+			}
+		}
+		if i < len(content) && (content[i] == '"' || content[i] == '\'') {
+			i++
+		}
+		if i+5 <= len(content) && asciiLower(content[i:i+5]) == "token" {
+			j := i + 5
+			if j < len(content) && (content[j] == '"' || content[j] == '\'') {
+				j++
+			}
+			for j < len(content) && (content[j] == ' ' || content[j] == '\t') {
+				j++
+			}
+			if j < len(content) && (content[j] == ':' || content[j] == '=') {
+				return true
+			}
+		}
+		nl := strings.IndexByte(content[pos:], '\n')
+		if nl < 0 {
+			return false
+		}
+		pos += nl + 1
+	}
+	return false
+}
+
 var (
 	engLits []needLit
 	engPats []patEngine
@@ -684,6 +725,9 @@ func buildEngine() {
 		}
 		if p.Name == "PostgreSQL .pgpass entry" {
 			pe.pre = prePgpass
+		}
+		if p.Name == yamlTokenPatternName {
+			pe.pre = preLineToken
 		}
 	}
 	// literal lowercase unik → varian
